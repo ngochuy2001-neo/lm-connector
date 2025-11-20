@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type Role = "user" | "assistant";
 
@@ -87,6 +87,13 @@ export default function Home() {
   const [loadingModelIds, setLoadingModelIds] = useState<string[]>([]);
   const [isModelPanelOpen, setIsModelPanelOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [editingMessage, setEditingMessage] = useState<{
+    chatId: string;
+    messageId: string;
+  } | null>(null);
+  const [messageDraft, setMessageDraft] = useState("");
+  const chatContainerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -186,6 +193,72 @@ export default function Home() {
           : chat,
       );
     });
+  };
+
+  const handleDeleteMessage = (chatId: string, messageId: string) => {
+    setChats((prev) =>
+      prev.map((chat) =>
+        chat.id === chatId
+          ? {
+              ...chat,
+              messages: chat.messages.filter((message) => message.id !== messageId),
+            }
+          : chat,
+      ),
+    );
+    if (
+      editingMessage &&
+      editingMessage.chatId === chatId &&
+      editingMessage.messageId === messageId
+    ) {
+      setEditingMessage(null);
+      setMessageDraft("");
+    }
+  };
+
+  const handleCopyMessage = async (content: string) => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+        setStatus("Đã sao chép tin nhắn.");
+      } else {
+        setStatus("Trình duyệt không hỗ trợ sao chép tự động.");
+      }
+    } catch (error) {
+      console.error("Không thể copy:", error);
+      setStatus("Không thể sao chép tin nhắn.");
+    }
+  };
+
+  const handleStartEditMessage = (
+    chatId: string,
+    messageId: string,
+    currentContent: string,
+  ) => {
+    setEditingMessage({ chatId, messageId });
+    setMessageDraft(currentContent);
+  };
+
+  const handleCancelEditMessage = () => {
+    setEditingMessage(null);
+    setMessageDraft("");
+  };
+
+  const handleSaveMessageEdit = () => {
+    if (!editingMessage) return;
+    const trimmed = messageDraft.trim();
+    if (!trimmed) {
+      setStatus("Nội dung tin nhắn không được để trống.");
+      return;
+    }
+    updateMessageContent(
+      editingMessage.chatId,
+      editingMessage.messageId,
+      () => trimmed,
+    );
+    setEditingMessage(null);
+    setMessageDraft("");
+    setStatus("Đã cập nhật tin nhắn.");
   };
 
   const handleSelectChat = (chatId: string) => {
@@ -376,6 +449,12 @@ export default function Home() {
     fetchModels({ silent: true });
   }, [fetchModels]);
 
+  useEffect(() => {
+    const container = chatContainerRef.current;
+    if (!container) return;
+    container.scrollTop = container.scrollHeight;
+  }, [activeChat?.messages.length]);
+
   const handleRefreshModels = () => {
     fetchModels();
   };
@@ -428,10 +507,29 @@ export default function Home() {
     );
   };
 
+  const adjustTextareaHeight = () => {
+    if (inputRef.current) {
+      inputRef.current.style.height = "auto";
+      inputRef.current.style.height = `${inputRef.current.scrollHeight}px`;
+    }
+  };
+
+  useEffect(() => {
+    adjustTextareaHeight();
+  }, [input]);
+
+  const handleInputChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInput(event.target.value);
+    adjustTextareaHeight();
+  };
+
   const handleSendMessage = async () => {
     if (!input.trim()) return;
     const text = input.trim();
     setInput("");
+    if (inputRef.current) {
+      inputRef.current.style.height = "auto";
+    }
     const chatId = activeChatId ?? generateId();
     upsertChatWithMessage(chatId, {
       id: generateId(),
@@ -679,29 +777,90 @@ export default function Home() {
           </header>
           {/* Model panel moved to modal */}
 
-          <div className="flex-1 overflow-y-auto bg-zinc-50 px-4 py-4 sm:px-6 lg:rounded-2xl lg:border lg:border-zinc-200">
+          <div
+            ref={chatContainerRef}
+            className="flex-1 overflow-y-auto bg-zinc-50 px-4 py-4 sm:px-6 lg:rounded-2xl lg:border lg:border-zinc-200"
+          >
             {activeChat && activeChat.messages.length > 0 ? (
               <div className="space-y-4">
                 {activeChat.messages.map((message) => (
                   <div
                     key={message.id}
-                    className={`flex w-full ${
+                    className={`flex w-full flex-col gap-2 ${
                       message.role === "user"
-                        ? "justify-end text-right"
-                        : "justify-start"
+                        ? "items-end text-right"
+                        : "items-start"
                     }`}
                   >
-                    <div
-                      className={`max-w-[80%] rounded-2xl px-4 py-2 text-sm leading-relaxed ${
-                        message.role === "user"
-                          ? "bg-blue-600 text-white"
-                          : "bg-white text-zinc-800 shadow"
-                      }`}
-                    >
-                      <p className="font-semibold">
-                        {message.role === "user" ? "Bạn" : "Assistant"}
-                      </p>
-                      <p className="whitespace-pre-wrap">{message.content}</p>
+                    {editingMessage &&
+                    editingMessage.chatId === activeChat.id &&
+                    editingMessage.messageId === message.id ? (
+                      <div className="w-full max-w-[80%] rounded-2xl border border-blue-300 bg-white p-3 text-sm shadow-sm">
+                        <textarea
+                          value={messageDraft}
+                          onChange={(event) => setMessageDraft(event.target.value)}
+                          rows={3}
+                          className="w-full resize-none rounded-xl border border-zinc-200 p-2 text-sm focus:border-blue-500 focus:outline-none"
+                        />
+                        <div className="mt-2 flex justify-end gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={handleSaveMessageEdit}
+                            className="rounded-full bg-blue-600 px-3 py-1 font-semibold text-white transition hover:bg-blue-500 cursor-pointer"
+                          >
+                            Lưu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelEditMessage}
+                            className="rounded-full border border-zinc-200 px-3 py-1 font-medium text-zinc-600 transition hover:bg-zinc-100 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className={`max-w-[80%] rounded-2xl px-4 py-2 text-sm leading-relaxed ${
+                          message.role === "user"
+                            ? "bg-blue-600 text-white"
+                            : "bg-white text-zinc-800 shadow"
+                        }`}
+                      >
+                        <p className="font-semibold">
+                          {message.role === "user" ? "Bạn" : "Assistant"}
+                        </p>
+                        <p className="whitespace-pre-wrap">{message.content}</p>
+                      </div>
+                    )}
+                    <div className="flex flex-row flex-wrap gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMessage(message.content)}
+                        className="rounded-full border border-zinc-200 px-3 py-1 font-medium text-zinc-600 transition hover:bg-zinc-100 cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleStartEditMessage(
+                            activeChat.id,
+                            message.id,
+                            message.content,
+                          )
+                        }
+                        className="rounded-full border border-blue-200 px-3 py-1 font-medium text-blue-600 transition hover:bg-blue-50 cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMessage(activeChat.id, message.id)}
+                        className="rounded-full border border-red-200 px-3 py-1 font-medium text-red-500 transition hover:bg-red-50 cursor-pointer"
+                      >
+                        Xóa
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -715,18 +874,19 @@ export default function Home() {
 
           <div className="sticky bottom-0 left-0 right-0 border-t border-zinc-200 bg-white px-4 py-4 shadow-lg sm:px-6">
             <div className="space-y-2">
-              <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="flex flex-row gap-2 items-end">
                 <textarea
-                  rows={2}
+                  ref={inputRef}
+                  rows={1}
                   value={input}
-                  onChange={(event) => setInput(event.target.value)}
+                  onChange={handleInputChange}
                   placeholder="Nhập tin nhắn..."
-                  className="h-24 flex-1 resize-none rounded-2xl border border-zinc-200 bg-white p-3 text-sm focus:border-blue-500 focus:outline-none"
+                  className="min-h-[3rem] max-h-48 flex-1 resize-none rounded-2xl border border-zinc-200 bg-white p-3 text-sm focus:border-blue-500 focus:outline-none overflow-y-auto"
                 />
                 <button
                   onClick={handleSendMessage}
                   disabled={isSending || !input.trim()}
-                  className="h-24 w-full rounded-2xl bg-blue-600 text-sm font-semibold text-white transition hover:bg-blue-500 cursor-pointer disabled:cursor-not-allowed disabled:bg-blue-300 sm:w-32"
+                  className="h-12 w-24 rounded-2xl bg-blue-600 text-sm font-semibold text-white transition hover:bg-blue-500 cursor-pointer disabled:cursor-not-allowed disabled:bg-blue-300 sm:w-32 sm:h-12"
                 >
                   {isSending ? "Đang gửi..." : "Gửi"}
                 </button>
